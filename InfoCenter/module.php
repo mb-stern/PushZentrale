@@ -342,6 +342,25 @@ class InfoCenter extends IPSModuleStrict
             'add'=>'', 'visible'=>true, 'save'=>false
         ]]);
         $form['elements'][0]['columns'][$position + 1]['add'] = $this->hasPushTarget();
+        // Keep the stored Limit for manual comparisons and existing history keys.
+        $table = &$form['elements'][0];
+        $index = array_search('Limit', array_column($table['columns'], 'name'), true);
+        $table['columns'][$index]['visible'] = false;
+        array_splice($table['columns'], $index, 0, [[
+            'name'=>'LimitPreview', 'caption'=>'Grenzwert', 'width'=>'88px',
+            'add'=>'', 'visible'=>true, 'save'=>false
+        ]]);
+        $inputs = ["'LowPercent' => \$LowPercent ?? null"];
+        foreach (self::VOLTS as $cell => $_) {
+            $name = 'Volt' . $cell . 'Low';
+            $inputs[] = "'$name' => $" . $name . ' ?? null';
+        }
+        $refresh = ' if (isset($Rules)) { $limits = []; foreach ($Rules as $row) { '
+            . '$limits[] = [$row["BatteryMode"] ?? "Manuell", $row["CellType"] ?? "Unknown", $row["Limit"] ?? "", $row["LimitPreview"] ?? null]; } '
+            . 'PZST_RefreshLimits($id, json_encode($limits), json_encode([' . implode(',', $inputs) . '])); }';
+        $table['onAdd'] .= $refresh;
+        $table['onEdit'] .= $refresh;
+        $this->bindLimitInputs($form['elements'][2], $refresh);
         $form['elements'][0]['columns'][] = [
             'name'=>'MessagePreview', 'caption'=>'Nachricht', 'width'=>'auto',
             'add'=>'', 'visible'=>true, 'save'=>false
@@ -375,6 +394,7 @@ class InfoCenter extends IPSModuleStrict
             $row['Op'] ??= 'Ein';
             $changed = $this->splitState($row) || $changed;
             $row += $defaults;
+            $row['LimitPreview'] = $this->limitPreview($row);
             $row['ChannelPreview'] = $this->channelPreview($row);
             $row['MessagePreview'] = $this->listMessage($row);
         }
@@ -1570,6 +1590,48 @@ class InfoCenter extends IPSModuleStrict
         return $results ? implode(PHP_EOL, $results) : 'Bitte zuerst eine Ausgabe auswählen.';
     }
 
+    private function bindLimitInputs(array &$field, string $refresh): void
+    {
+        $name = $field['name'] ?? '';
+        if ($name === 'LowPercent' || (str_starts_with($name, 'Volt') && str_ends_with($name, 'Low'))) {
+            $field['onChange'] = $refresh;
+        }
+        if (isset($field['items'])) {
+            foreach ($field['items'] as &$child) {
+                $this->bindLimitInputs($child, $refresh);
+            }
+        }
+    }
+
+    private function limitPreview(array $row, array $inputs = []): string
+    {
+        $mode = $row['BatteryMode'] ?? 'Manuell';
+        if (str_starts_with($mode, 'Volt')) {
+            $cell = $row['CellType'] ?? '';
+            if (!isset(self::VOLTS[$cell])) {
+                return '';
+            }
+            $key = 'Volt' . $cell . 'Low';
+            return str_replace('.', ',', (string) ($inputs[$key] ?? $this->ReadPropertyFloat($key))) . ' V';
+        }
+        if (str_starts_with($mode, 'Prozent') || str_starts_with($mode, 'Matter')) {
+            return ($inputs['LowPercent'] ?? $this->ReadPropertyInteger('LowPercent')) . ' %';
+        }
+        return (string) ($row['Limit'] ?? '');
+    }
+
+    public function RefreshLimits(string $Rows, string $Inputs): void
+    {
+        $inputs = json_decode($Inputs, true, 512, JSON_THROW_ON_ERROR);
+        foreach (json_decode($Rows, true, 512, JSON_THROW_ON_ERROR) as $index => [$mode, $cell, $limit, $previous]) {
+            $row = ['BatteryMode'=>$mode, 'CellType'=>$cell, 'Limit'=>$limit];
+            $preview = $this->limitPreview($row, $inputs);
+            if ($previous !== $preview) {
+                $this->UpdateFormField('Rules', 'values.' . $index . '.LimitPreview', $preview);
+            }
+        }
+    }
+
     private function thresholds(array $r): array
     {
         $mode = $r['BatteryMode'] ?? 'Manuell';
@@ -2212,6 +2274,7 @@ class InfoCenter extends IPSModuleStrict
                 $this->restoreMessageTexts($draft, $defaults);
                 $this->migrateSensor($draft);
                 $this->splitState($draft);
+                $draft['LimitPreview'] = $this->limitPreview($draft);
                 $draft['ChannelPreview'] = $this->channelPreview($draft + $defaults);
                 $draft['MessagePreview'] = $this->listMessage($draft + $defaults);
             }

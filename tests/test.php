@@ -1037,6 +1037,9 @@ check(count($calls[0])===11 && !array_filter($calls[0],fn($call)=>substr_count($
 $speakerBox=$current['SpeakerChoices']['items'][0];
 check($speakerBox['type']==='CheckBox' && $speakerBox['caption']==='Büro','Direkte Lautsprecherauswahl ohne Standardhinweis');
 
+function PZST_RefreshLimits(int $id,string $rows,string $inputs): void {
+    $GLOBALS['editorModule']->RefreshLimits($rows,$inputs);
+}
 function PZST_RefreshMessages(int $id,string $rows): void {
     $GLOBALS['editorModule']->RefreshMessages($rows);
 }
@@ -1050,7 +1053,24 @@ $cols=array_column($table['columns'],null,'name');
 check($cols['Enabled']['add']===true,'Manuell hinzugefügte Melder sind standardmässig aktiv');
 $visibleWidths=array_column(array_filter($cols,static fn($col)=>$col['visible']??true),'width','name');
 check(array_keys($visibleWidths,'auto',true)===['MessagePreview'] && (int)$visibleWidths['Source']>=280 && array_sum(array_map('intval',$visibleWidths))<=1300,'Nur die Nachricht nutzt den Restplatz, Variable bleibt breit');
-check($cols['Limit']['caption']==='Grenzwert','Melderliste kennzeichnet den Grenzwert');
+check(!$cols['Limit']['visible'] && !$cols['LimitPreview']['save'] && $cols['LimitPreview']['caption']==='Grenzwert','Berechneter Grenzwert ohne Überschreiben des Originals');
+$batTest=new OutputTest();
+$batTest->limits['LowPercent']=15;
+$batTest->volts['VoltPairLow']=2.35;
+$batTest->rules=[];
+foreach (['Prozent','Matter 0–200','Volt','Manuell','Batteriestufen','Volt'] as $mode) {
+    $batTest->rules[]=['Source'=>102,'GroupName'=>'Batterien','BatteryMode'=>$mode,'Limit'=>'20','CellType'=>'Pair','Op'=>'<'];
+}
+$batTest->rules[5]['CellType']='Unknown';
+$batForm=json_decode($batTest->GetConfigurationForm(),true);
+$batRows=$batForm['elements'][0]['values'];
+check(array_column($batRows,'LimitPreview')===['15 %','15 %','2,35 V','20','20',''],'Globale Grenzen für bestehende Melder und unveränderte eigene Werte');
+check(array_unique(array_column($batRows,'Limit'))===['20'],'Gespeicherte Vergleichswerte bleiben erhalten');
+$batInputs=$batForm['elements'][2]['items'];
+$runEditor($batInputs[1]['items'][1]['onChange'],['Rules'=>$batRows,'LowPercent'=>12,'VoltPairLow'=>2.35]);
+check($editorModule->fields['Rules']==='12 %','Prozentgrenze vor dem Speichern aktualisieren');
+$runEditor($batInputs[4]['items'][1]['onChange'],['Rules'=>$batRows,'LowPercent'=>15,'VoltPairLow'=>2.4]);
+check($editorModule->fields['Rules']==='2,4 V','Spannungsgrenze vor dem Speichern aktualisieren');
 check(!$cols['Body']['visible'] && !$cols['MessagePreview']['save'] && $cols['MessagePreview']['width']==='auto','Breite Nachrichtenspalte ohne gespeicherte Vorschau');
 check(array_column($table['values'],'MessagePreview')===['Kontakt Fenster Ankleide · Offen','Anzeige Offen','Ansage Offen'],'Aufgelöste Vorschau pro Kanal in der Liste');
 check($table['values'][0]['Body']==='Kontakt {gerät} · {wert}','Originalvorlage bleibt editierbar');
